@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="app-build" content="11.2 · 2026-11-15">
+<meta name="app-build" content="11.3 · 2026-12-13">
 <meta name="theme-color" content="#0F1424">
 <meta name="application-name" content="Run Kq">
 <meta name="apple-mobile-web-app-title" content="Run Kq">
@@ -505,7 +505,7 @@
         <div class="legend-mini"><span><i style="background:#3FBF7F"></i>Ritmo (min/km)</span><span><i style="background:#EF5B5B"></i>FC media</span><span><i style="background:#6B9BD1"></i>Desnivel (m)</span></div>
         <div class="explain"><b>Qué significa:</b> cada punto es una carrera. Las tres líneas están a su propia escala para poder compararlas: lo importante es la forma (si suben o bajan juntas), no el valor cruzado.</div>
         <div class="interp" id="interp-2"></div>
-        <div class="aprende" data-k="polarizado,zonas,trail"></div>
+        <div class="aprende" data-k="polarizado,rodaje_suave,series_meta,zonas,trail"></div>
       </div>
       <div class="card chart-card">
         <h3>2 · Pulsaciones medias por carrera</h3>
@@ -666,6 +666,7 @@
           <select id="p-pista"><option value="si">Sí</option><option value="no">No</option></select></div>
         <div style="font-size:11px; color:var(--text-dim); margin:-2px 0 8px;">Con "Mixto" te indico en cada salida si toca asfalto, pista o monte. Por defecto el monte varía de semana en semana para que no sea siempre lo mismo; las series y el tempo van a la pista. Puedes cambiar el terreno de una salida cuando quieras (en la pantalla Semana, en la tarjeta de ese día) y la app recalcula la semana.</div>
         <div class="profile-item"><span class="l">Mi meta de distancia (km)</span><input type="number" id="p-objetivo" step="0.1"></div>
+        <div class="profile-item"><span class="l">Mi tiempo objetivo para esa meta (minutos, opcional)</span><input type="number" id="p-tiempo-obj" step="0.5" placeholder="ej. 25 para 5 km en 25 min"><div id="p-tiempo-ritmo" style="font-size:11px; color:var(--text-dim); margin-top:4px; line-height:1.5;">Con un tiempo objetivo, las series de 1 km se hacen al ritmo de tu meta y la app te da también los km/h para la cinta.</div></div>
         <div style="font-size:11px; color:var(--text-dim); margin:-2px 0 8px;">La distancia a la que quieres llegar a correr con comodidad. Mide tu progreso y marca cuándo pasas de fase (de Aumento a Consolidación). La eliges tú: no se rellena sola.</div>
         <div class="row"><span class="label">Fase actual</span><span class="value" id="p-fase-actual">–</span></div>
         <div class="row"><span class="label">Próxima carrera</span><span class="value" id="p-objetivo-tipo" style="font-size:11px; text-align:right; max-width:170px;">–</span></div>
@@ -1367,8 +1368,36 @@ function rangosRitmoPorTipo(base){
   };
   // Tempo y series se anclan a lo que ya has sostenido de verdad, no solo a tu ritmo mediano (que ya es esfuerzo medio-alto en muchas personas)
   const ref=ritmoSostenidoMejor();
-  if(ref!=null){ r.tempo=[ref-0.10, ref+0.10]; r.series=[ref-0.45, ref-0.20]; }
+  if(ref!=null){
+    r.tempo=[ref-0.10, ref+0.10]; r.series=[ref-0.45, ref-0.20];
+    // nota de Kique (criterio de la app): el rodaje suave va entre 1:10 y 1:20 por km más lento que tu mejor ritmo sostenido (si tu ritmo habitual ya es más lento, manda ese)
+    r.suave=[Math.max(r.suave[0], ref+70/60), Math.max(r.suave[1], ref+80/60)];
+  }
+  r.largo=[r.suave[0]+0.10, r.suave[1]+0.20]; // la tirada larga, todavía más suave que el rodaje
   return r;
+}
+// ---- Notas de Kique (13-12-2026), todo marcado como "criterio de la app" ----
+// Techo de pulso de un rodaje suave: el menor entre el techo de la zona 2 y el 80 % de la FC máxima
+function techoSuavePpm(zonas){ return Math.min(zonas.bandas[1].max, Math.round(0.8*zonas.fcMax)); }
+// Ritmo de tu meta si has puesto un tiempo objetivo (minutos para tu meta de distancia), en min/km decimales
+function ritmoMetaDec(){ const m=state.profile.tiempoObjetivoMin, km=state.profile.objetivoKm||10; return (m>0 && km>0) ? m/km : null; }
+function fmtKmh(dec){ return (Math.round(60/dec*10)/10).toString().replace('.',','); }
+// Series de 1 km al ritmo de la meta: nº de series según los km de esa sesión y las semanas en la fase; null si la sesión es corta (entonces, series cortas)
+function planSeriesMeta(dist, semIdx, ritmoRango){
+  const trabajoMax=Math.floor(dist-1.2); // el resto de los km: calentamiento y vuelta a la calma
+  if(trabajoMax<2) return null;
+  const progr=Math.min(5, 4+Math.floor(Math.max(0,semIdx)/2)); // empieza en 4 (o menos si la sesión es corta) y sube 1 cada 2 semanas hasta 5
+  const reps=Math.min(progr, trabajoMax), ref=ritmoSostenidoMejor(), meta=ritmoMetaDec();
+  let ritmo=null, nota='';
+  if(meta!=null){
+    ritmo=meta;
+    if(ref!=null && meta<ref-0.6){ ritmo=ref-0.6; nota=' Tu ritmo meta es bastante más rápido que lo que sostienes hoy: empieza por este y acércate poco a poco.'; }
+  } else if(ritmoRango) ritmo=(ritmoRango[0]+ritmoRango[1])/2;
+  return {reps, ritmo, nota, conMeta:meta!=null && nota==='', test:Math.min(state.profile.objetivoKm||10, 5), tope:progr>=5, recortada:reps<progr};
+}
+function pasoSeriesMeta(s){
+  const ritmoTxt = s.ritmo ? `a ${toPaceLabel(s.ritmo)} /km (${s.conMeta?'el ritmo de tu meta':'tu ritmo de series'})` : 'a esfuerzo duro pero controlado (7-8 sobre 10)';
+  return {titulo:`Series: ${s.reps} × 1 km`, detalle:`${s.reps} series de 1 km ${ritmoTxt}, andando 2 minutos entre una y otra; la primera, un poco más lenta.${s.nota}${s.recortada?' Hoy son menos de las que te tocarían porque la sesión tiene pocos km.':''} Cada 2 semanas se añade una serie (hasta 5); cuando 5 te salgan cómodas, prueba ${String(s.test).replace('.',',')} km seguidos a ese ritmo, sin series ese día.${s.ritmo?` En cinta: ${fmtKmh(s.ritmo)} km/h con 1 % de inclinación.`:''} Series solo este día de la semana: el resto, a ritmo suave. Si en las últimas ya no mantienes el ritmo, te has pasado: la próxima, una menos.`};
 }
 
 /* ================= MOTOR DE ENTRENADOR: ESCALACIÓN DE MOLESTIA ================= */
@@ -1620,19 +1649,24 @@ function decidirSubtipoBase(fase, dCode, diasRunning, taper){
   if(fase==='consolidacion' || fase==='mantenimiento') return esUltimo?'Largo':(pos===0?'Tempo':'Continuo suave');
   return 'Continuo suave';
 }
-function construirPasosPorSubtipo(subtipo, dist, ritmoRango, zonaObjetivo, esTrail){
+function construirPasosPorSubtipo(subtipo, dist, ritmoRango, zonaObjetivo, esTrail, extra){
   const ritmoTxt = ritmoRango ? `${toPaceLabel(ritmoRango[0])}-${toPaceLabel(ritmoRango[1])} /km` : (esTrail ? 'por esfuerzo y zona de FC (camina las cuestas largas, el desnivel manda sobre el ritmo)' : 'por sensación (RPE 4-5/10)');
   const pasos=[{titulo:'Calentamiento (5-10 min)', detalle:'Caminar + movilidad de tobillo, rodilla y cadera.'}];
-  if(subtipo==='Series') pasos.push({titulo:'Series', detalle:`4-8 repeticiones de 400 m (unos ${dist} km de trabajo, sin contar calentamiento ni vuelta a la calma): 4-5 la primera vez y una más cada semana hasta 8. Esfuerzo duro pero controlado (7-8 sobre 10, zona ${zonaObjetivo}), con 90 s de trote suave entre una y otra. Si en las últimas ya no puedes mantener el ritmo, te has pasado: la próxima vez, una menos o un poco más suave.`});
+  if(subtipo==='Series' && extra && extra.serie) pasos.push(pasoSeriesMeta(extra.serie));
+  else if(subtipo==='Series') pasos.push({titulo:'Series', detalle:`4-8 repeticiones de 400 m (unos ${dist} km de trabajo, sin contar calentamiento ni vuelta a la calma): 4-5 la primera vez y una más cada semana hasta 8. Esfuerzo duro pero controlado (7-8 sobre 10, zona ${zonaObjetivo}), con 90 s de trote suave entre una y otra. Si en las últimas ya no puedes mantener el ritmo, te has pasado: la próxima vez, una menos o un poco más suave.`});
   else if(subtipo==='Tempo') pasos.push({titulo:'Tempo', detalle:`${Math.max(2,+(dist*0.6).toFixed(1))} km sostenidos a ${ritmoTxt} (zona ${zonaObjetivo}).`});
   else if(subtipo==='Largo') pasos.push({titulo:'Tirada larga', detalle:`${dist} km continuos a ${ritmoTxt} (zona ${zonaObjetivo}), sin prisa.`});
   else if(subtipo==='Progresivo') pasos.push({titulo:'Progresivo', detalle:`${dist} km empezando suave y bajando el ritmo cada km hasta terminar cómodo-fuerte (zona ${zonaObjetivo}).`});
   else pasos.push({titulo:'Continuo suave', detalle:`${dist} km continuos a ${ritmoTxt} (zona ${zonaObjetivo}).`});
+  if(subtipo==='Continuo suave' || subtipo==='Largo') pasos.push({titulo:'Prueba de la respiración', detalle:pruebaRespiracion(extra&&extra.techo)});
   pasos.push({titulo:'Vuelta a la calma (5 min)', detalle:'Caminar + estiramiento suave de gemelo, isquios y cuádriceps.'});
   pasos.push({titulo:'Señal de parada', detalle:'Si notas un dolor real (no la simple fatiga), para y anótalo después en "Cómo me ha ido" de esta sesión.'});
   return pasos;
 }
-function construirSesionRunning(subtipo, targetWeekKm, numDias, ritmoBase, zonas, superficie){
+function pruebaRespiracion(techo){
+  return `Tienes que poder hablar con frases completas${techo?` y no pasar de ${techo} ppm`:''}. Si no puedes, baja el ritmo o camina un rato: ese día tu cuerpo pide ir más suave, y así el rodaje construye base en vez de acumular fatiga. Mira ritmo y pulso juntos: si el ritmo cuadra pero el pulso se dispara, manda el pulso. (Criterio de la app, ver "Aprende".)`;
+}
+function construirSesionRunning(subtipo, targetWeekKm, numDias, ritmoBase, zonas, superficie, semIdx){
   const pesos={'Continuo suave':1,'Progresivo':1.1,'Tempo':0.8,'Series':0.7,'Largo':1.6};
   const distBase = numDias>0 ? targetWeekKm/numDias : targetWeekKm;
   const dist=+(distBase*(pesos[subtipo]||1)).toFixed(1);
@@ -1640,15 +1674,20 @@ function construirSesionRunning(subtipo, targetWeekKm, numDias, ritmoBase, zonas
   const rangos = (!esTrail && ritmoBase!=null) ? rangosRitmoPorTipo(ritmoBase) : null;
   const claveRitmo={'Continuo suave':'suave','Progresivo':'rodaje','Tempo':'tempo','Series':'series','Largo':'largo'}[subtipo]||'suave';
   const ritmoRango = rangos ? rangos[claveRitmo] : null;
-  const zonaObjetivo={'Continuo suave':'Z1-Z2','Progresivo':'Z2-Z3','Tempo':'Z3-Z4','Series':'Z4-Z5','Largo':'Z2'}[subtipo]||'Z2';
-  const banda=zonas.bandas.find(b=>zonaObjetivo.startsWith(b.zona));
+  const zonaObjetivo={'Continuo suave':'Z1-Z2','Progresivo':'Z2-Z3','Tempo':'Z3-Z4','Series':'Z4-Z5','Largo':'Z1-Z2'}[subtipo]||'Z2';
+  // el rango de pulsaciones abarca TODA la etiqueta (antes de Z1-Z2 solo se enseñaba la zona 1); en rodaje suave y tirada larga el techo es el de la nota de Kique
+  const zs=zonaObjetivo.split('-'), bI=zonas.bandas.find(b=>b.zona===zs[0]), bF=zonas.bandas.find(b=>b.zona===zs[zs.length-1]);
+  const techo=(subtipo==='Continuo suave' || subtipo==='Largo') ? techoSuavePpm(zonas) : null;
+  const banda=(bI&&bF) ? {min:bI.min, max:techo||bF.max} : null;
+  const serie=(subtipo==='Series' && !esTrail) ? planSeriesMeta(dist, semIdx||0, ritmoRango) : null;
   return {
     tipo:'Carrera', subtipo, distanciaKm:dist,
     superficie: esTrail?'trail':'asfalto',
     ritmoObjetivo: esTrail ? 'por esfuerzo y zona de FC (en trail el ritmo cambia con el desnivel)'
-      : (ritmoRango? `${toPaceLabel(ritmoRango[0])}-${toPaceLabel(ritmoRango[1])} /km` : 've por sensación (RPE) — aún sin datos suficientes para un ritmo orientativo'),
+      : ((serie && serie.ritmo) ? `${toPaceLabel(serie.ritmo-0.05)}-${toPaceLabel(serie.ritmo+0.05)} /km`
+      : ritmoRango? `${toPaceLabel(ritmoRango[0])}-${toPaceLabel(ritmoRango[1])} /km` : 've por sensación (RPE) — aún sin datos suficientes para un ritmo orientativo'),
     zonaFC: zonaObjetivo, fcRango: banda? `${banda.min}-${banda.max} ppm`:null,
-    pasos: construirPasosPorSubtipo(subtipo, dist, ritmoRango, zonaObjetivo, esTrail)
+    pasos: construirPasosPorSubtipo(subtipo, dist, ritmoRango, zonaObjetivo, esTrail, {serie, techo})
   };
 }
 function pasosFuerzaEstandar(){
@@ -1662,7 +1701,8 @@ function pasosFuerzaEstandar(){
 function pasosContinuoSuave(dist){
   return [
     {titulo:'Calentamiento (5 min)', detalle:'Caminar + movilidad.'},
-    {titulo:'Continuo suave', detalle:`${dist} km muy suaves, zona Z1-Z2, sin buscar ritmo.`},
+    {titulo:'Continuo suave', detalle:`${dist} km muy suaves, zona Z1, sin buscar ritmo.`},
+    {titulo:'Prueba de la respiración', detalle:pruebaRespiracion(null)},
     {titulo:'Vuelta a la calma', detalle:'Caminar + estiramiento suave.'},
   ];
 }
@@ -1924,7 +1964,7 @@ function generarPlanSemana(semanaISO){
       const subtipo=subOverride[d]||subs[d];
       const terr=terrenoDe[d]||'asfalto';
       const supDia= terr==='trail' ? 'trail' : 'asfalto';
-      dias[d]=construirSesionRunning(subtipo, targetWeekKm, diasRunning.length, ritmoBase, zonas, supDia);
+      dias[d]=construirSesionRunning(subtipo, targetWeekKm, diasRunning.length, ritmoBase, zonas, supDia, semIdx);
       dias[d].terreno=terr;
       if(quitada[d]) dias[d].subtipoPrevisto=quitada[d];
       dias[d].terrenoMixto = supPerfil==='mixto' || terr==='pista';
@@ -1999,7 +2039,7 @@ function etiquetaTerreno(dia){
 const ES_CALIDAD = s=>['Tempo','Series','Largo','Progresivo'].includes(s);
 function suavizarCarrera(dia, factor, bandaZ1){
   const dist=+((dia.distanciaKm||3)*factor).toFixed(1);
-  return Object.assign({}, dia, {subtipo:'Continuo suave', subtipoOriginal:dia.subtipoOriginal||dia.subtipo, distanciaKm:dist, zonaFC:'Z1-Z2',
+  return Object.assign({}, dia, {subtipo:'Continuo suave', subtipoOriginal:dia.subtipoOriginal||dia.subtipo, distanciaKm:dist, zonaFC:'Z1',
     fcRango: bandaZ1? `${bandaZ1.min}-${bandaZ1.max} ppm` : dia.fcRango, pasos:pasosContinuoSuave(dist)});
 }
 function construirDiaEvento(ev){
@@ -2664,7 +2704,7 @@ function textoContextoClaude(op, pregunta){
   L.push('# Consulta de entrenamiento desde mi app Run Kq');
   L.push(`Hoy es ${ft(TODAY)}. Soy corredor aficionado, estoy aprendiendo y quiero que me expliques el porqué. Responde en español y con calma.`);
   L.push('', '## Mi pregunta', pregunta && pregunta.trim() ? pregunta.trim() : '¿Hay algo de lo que ves que deba cambiar mi próximo entrenamiento? Explícame por qué.');
-  L.push('', '## Mi situación', `- Objetivo: ${({cuidarme:'cuidarme y mantener la forma', mejorar:'mejorar poco a poco', carrera:'preparar una carrera'}[p.busco]||'mejorar')}; fase del plan: ${FASE_LABELS[state.fase.actual]||state.fase.actual}; terreno habitual: ${p.superficie||'asfalto'}.`);
+  L.push('', '## Mi situación', ...((state.profile.tiempoObjetivoMin>0)?[`- Meta de tiempo: ${String(state.profile.objetivoKm||10).replace('.',',')} km en ${state.profile.tiempoObjetivoMin} min (ritmo ${toPaceLabel(ritmoMetaDec())}/km).`]:[]), `- Objetivo:${({cuidarme:'cuidarme y mantener la forma', mejorar:'mejorar poco a poco', carrera:'preparar una carrera'}[p.busco]||'mejorar')}; fase del plan: ${FASE_LABELS[state.fase.actual]||state.fase.actual}; terreno habitual: ${p.superficie||'asfalto'}.`);
   L.push(`- Mis zonas de pulsaciones: ${z.bandas.map(b=>`${b.zona} ${b.min}-${b.max}`).join(', ')} (FC máxima usada: ${z.fcMax}).`);
   L.push(`- Estado de la app hoy: ${sem.label}${sem.parada?' (PARADA por síntomas de alarma)':''}. ${sem.text}`);
   if(op.recup){ const r=estimarRecuperacion(); if(!r.faltan) L.push(`- Recuperación estimada por la app: ~${Math.round(r.horas)} h (lista ${r.listoTxt}); es una estimación propia, no la de Garmin.`); }
@@ -3773,6 +3813,8 @@ function renderPerfil(){
   document.getElementById('p-pista').value = state.profile.pistaCerca===false ? 'no' : 'si';
   document.getElementById('p-compet').value = state.profile.competitividad || 'nada';
   document.getElementById('p-objetivo').value = state.profile.objetivoKm;
+  document.getElementById('p-tiempo-obj').value = state.profile.tiempoObjetivoMin || '';
+  { const pm=ritmoMetaDec(); document.getElementById('p-tiempo-ritmo').textContent = pm ? `Tu ritmo meta: ${toPaceLabel(pm)} /km (${fmtKmh(pm)} km/h en cinta). Las series de 1 km se harán a ese ritmo.` : 'Con un tiempo objetivo, las series de 1 km se hacen al ritmo de tu meta y la app te da también los km/h para la cinta.'; }
   document.getElementById('p-peso').value = state.profile.pesoKg || '';
   document.getElementById('p-edad').value = state.profile.edad || '';
   document.getElementById('p-fcmax').value = state.profile.fcMax || '';
@@ -3848,6 +3890,7 @@ document.getElementById('save-perfil').addEventListener('click', ()=>{
   document.getElementById('garmin-persona').textContent = store.personas[store.activeId].nombre;
   p.busco = v('p-busco'); p.competitividad = v('p-compet'); p.superficie = v('p-superficie') || 'asfalto'; p.diaMonte = v('p-dia-monte') || 'variar'; p.pistaCerca = v('p-pista')!=='no';
   p.objetivoKm = parseFloat(v('p-objetivo')) || 10;
+  p.tiempoObjetivoMin = parseFloat(v('p-tiempo-obj')) || null;
   p.pesoKg = parseFloat(v('p-peso')) || null;
   p.edad = parseInt(v('p-edad')) || null;
   p.fcMax = parseInt(v('p-fcmax')) || null;
@@ -4959,6 +5002,12 @@ const CONOCIMIENTO = {
   cadencia:{t:'Cadencia: el 180 es un mito, pero un pequeño aumento puede ayudar', ev:'Orientativa',
     por:'La cadencia es cuántos pasos das por minuto. No hay una cifra ideal universal: el "180" nace de observar a atletas de élite en pruebas rápidas, y entre corredores de élite varía mucho. Lo mejor respaldado es que, a igual velocidad, subir tu cadencia un 5-10 % reduce la carga mecánica sobre la rodilla (y sobre la cadera con +10 %): útil si vienes de molestias en esa zona. Que mejore directamente tus tiempos no está demostrado: tu cadencia natural suele ser ya bastante económica y solo en quien la tiene muy baja un estudio pequeño encontró mejor economía de carrera tras entrenarla. Por eso se trabaja poco a poco y sin pasarse del +10 %.',
     fuente:'Heiderscheit y cols. (2011), Medicine & Science in Sports & Exercise: 45 corredores recreativos; con +5 % y +10 % de cadencia, menos energía absorbida en la rodilla, y en la cadera con +10 %; los autores avisan de que un cambio grande puede ser difícil de adoptar. Estudio pequeño de entrenamiento de frecuencia de paso en corredoras bien entrenadas con cadencia inicial baja (<176). El origen del 180 (observaciones de Daniels, 1984) procede de fuentes secundarias.'},
+  rodaje_suave:{t:'Rodaje suave: más lento de lo que crees', ev:'Criterio de la app (regla práctica popular, sin estudio verificado)',
+    por:'La app te pide ir en el rodaje suave entre 1:10 y 1:20 por km más lento que tu mejor ritmo sostenido, con un techo de pulso (el menor entre el techo de tu zona 2 y el 80 % de tu FC máxima) y la prueba de la respiración: poder hablar con frases completas. La tirada larga va todavía más suave. Si el ritmo cuadra pero el pulso se dispara, manda el pulso. Estos números son una regla práctica muy extendida, no una norma demostrada; lo que sí tiene fuente es que la mayor parte del entrenamiento sea suave (ver "Casi todo suave").',
+    fuente:'Notas que pasó Kique (publicación de redes sociales, autor desconocido, sin estudio). Respaldo general de la idea de entrenar mayoritariamente suave: Seiler y Kjerland (2006).'},
+  series_meta:{t:'Series de 1 km al ritmo de tu meta', ev:'Criterio de la app (regla práctica popular, sin estudio verificado)',
+    por:'Si tienes un tiempo objetivo, las series son de 1 km al ritmo que necesitas mantener en tu meta (por ejemplo, 5 km en 25 min = 5:00/km = 12 km/h; en 30 min = 6:00/km = 10 km/h), andando 2 minutos entre una y otra. Empiezas con 4 (menos si la sesión es corta), añades una cada 2 semanas hasta 5 y, cuando 5 te salgan cómodas, pruebas hasta 5 km seguidos a ese ritmo. Solo un día por semana: el resto, suave. Si tu ritmo meta está muy por encima de lo que hoy sostienes, la app te baja el listón y te acerca poco a poco. Con molestia abierta o síntomas de alarma no se hacen series.',
+    fuente:'Notas que pasó Kique (publicación de redes sociales, autor desconocido, sin estudio). La app solo adapta los números a tu meta y a los km de la sesión.'},
   perfil:{t:'Lo que me cuentas', ev:'Criterio de la app',
     por:'Tus respuestas (días, lesiones, años corriendo, meta, alimentación…) ajustan el plan: qué sesiones hay, cuánto subir y qué evitar.',
     fuente:'Diseño de la app.'},
@@ -5203,8 +5252,8 @@ function analizarSesion(a){
     // intensidad
     if(z && suave===true){
       if(['Z1','Z2'].includes(z.zona)) B('polarizado',`Pulsaciones medias ${a.fc} ppm (zona ${z.zona}): rodaste suave, que era el objetivo. Así se construye base sin acumular fatiga.`);
-      else if(z.zona==='Z3') M('polarizado',`Pulsaciones medias ${a.fc} ppm (zona 3): un poco altas para una sesión suave; pierdes parte de la recuperación.`,`En los rodajes suaves, ve a ritmo de conversación y vigila no pasar de ${zonas.bandas[1].max} ppm.`);
-      else M('polarizado',`Pulsaciones medias ${a.fc} ppm (zona ${z.zona}): era una sesión suave y la hiciste exigente. Eso suma fatiga que se nota los días siguientes.`,`Baja el ritmo hasta que puedas hablar: pulsaciones por debajo de ${zonas.bandas[1].max} ppm.`);
+      else if(z.zona==='Z3') M('polarizado',`Pulsaciones medias ${a.fc} ppm (zona 3): un poco altas para una sesión suave; pierdes parte de la recuperación.`,`En los rodajes suaves, ve a ritmo de conversación y vigila no pasar de ${techoSuavePpm(zonas)} ppm.`);
+      else M('polarizado',`Pulsaciones medias ${a.fc} ppm (zona ${z.zona}): era una sesión suave y la hiciste exigente. Eso suma fatiga que se nota los días siguientes.`,`Baja el ritmo hasta que puedas hablar: pulsaciones por debajo de ${techoSuavePpm(zonas)} ppm.`);
     } else if(z && calidad){
       if(a.fcMax && a.fcMax>=0.9*zonas.fcMax) B('polarizado',`Llegaste a ${a.fcMax} ppm (≥90 % de tu máxima, ${zonas.fcMax}): hubo intensidad real, que es el sentido de esta sesión.`);
       else if(['Z1','Z2'].includes(z.zona)) M('polarizado',`Pulsaciones medias ${a.fc} ppm (zona ${z.zona}): para ser ${sub==='Series'?'series':'tempo'} faltó intensidad.`,'Aprieta más en las repeticiones y respeta los descansos entre ellas.');
